@@ -14,7 +14,8 @@ public enum OlmItem: Sendable {
     case task(OlmTask)
     case note(OlmNote)
 
-    init?(_ element: OlmElement, archive: ZipArchive) {
+    /// Reads an item from its element, or gives nil if the element isn't an item. The archive is where its attachments are.
+    public init?(_ element: OlmElement, archive: ZipArchive) {
         switch element.name {
         case "email": self = .message(OlmMessage(element: element, archive: archive))
         case "appointment": self = .appointment(OlmAppointment(element: element, archive: archive))
@@ -197,9 +198,14 @@ public struct OlmAttachment: Sendable {
         return value("OPFAttachmentURL")
     }
 
+    /// The file in the archive, or nil if it isn't there.
+    public var entry: ZipArchive.Entry? {
+        return path.flatMap { archive[$0] }
+    }
+
     /// The file's size in bytes, or nil if it isn't in the archive.
     public var size: Int? {
-        return path.flatMap { archive[$0]?.size }
+        return entry?.size
     }
 
     /// The size Outlook wrote, rounded to six digits. It's about a third larger than the file, as if the file were in base64.

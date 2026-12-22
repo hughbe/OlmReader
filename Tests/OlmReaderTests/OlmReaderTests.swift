@@ -235,7 +235,91 @@ final class OlmReaderTests: XCTestCase {
         }
     }
 
+    // MARK: Comparing
+
+    func testDifferences() throws {
+        let inbox = "Local/com.microsoft.__Messages/Inbox/message_0000", archived = "Local/com.microsoft.__Messages/Archive/message_0000"
+        func message(_ id: String?, _ subject: String, _ more: String = "") -> String {
+            let id = id.map { "<OPFMessageCopyMessageID>\($0)</OPFMessageCopyMessageID>" } ?? ""
+            return "<emails><email>\(id)<OPFMessageCopySubject>\(subject)</OPFMessageCopySubject>\(more)</email></emails>"
+        }
+        func attached(_ path: String) -> String {
+            return "<OPFMessageCopyAttachmentList><messageAttachment OPFAttachmentName=\"a.txt\" OPFAttachmentURL=\"\(path)\"/></OPFMessageCopyAttachmentList>"
+        }
+        let read = "<OPFMessageGetIsRead>1E0</OPFMessageGetIsRead>", unread = "<OPFMessageGetIsRead>0E0</OPFMessageGetIsRead>"
+        let contacts = "Local/Address Book/Contacts.xml"
+        func contact(_ name: String, _ phone: String) -> String {
+            return "<contact><OPFContactCopyDisplayName>\(name)</OPFContactCopyDisplayName><OPFContactCopyHomePhone>\(phone)</OPFContactCopyHomePhone></contact>"
+        }
+        let older = try OlmFile(data: archive([
+            (inbox + "0.xml", message("<1>", "Same")),
+            (inbox + "1.xml", message("<2>", "Read later", unread)),
+            (inbox + "2.xml", message("<3>", "Removed")),
+            (inbox + "3.xml", message("<4>", "Moved")),
+            (inbox + "4.xml", message("<5>", "Same file", attached("Local/com.microsoft.__Attachments/1"))),
+            (inbox + "5.xml", message("<6>", "Other file", attached("Local/com.microsoft.__Attachments/2"))),
+            (inbox + "6.xml", message("<7>", "Twice")),
+            (inbox + "7.xml", message(nil, "Draft", unread)),
+            ("Local/com.microsoft.__Attachments/1", "one"), ("Local/com.microsoft.__Attachments/2", "two"),
+            (contacts, "<contacts>\(contact("Anna", "1"))\(contact("Ben", "2"))</contacts>"),
+        ]))
+        // The messages have other paths, as they do after one above them is deleted.
+        let newer = try OlmFile(data: archive([
+            (inbox + "0.xml", message("<8>", "Added")),
+            (inbox + "1.xml", message("<1>", "Same")),
+            (inbox + "2.xml", message("<2>", "Read later", read)),
+            (inbox + "3.xml", message("<5>", "Same file", attached("Local/com.microsoft.__Attachments/9"))),
+            (inbox + "4.xml", message("<6>", "Other file", attached("Local/com.microsoft.__Attachments/8"))),
+            (inbox + "5.xml", message("<7>", "Twice")),
+            (inbox + "6.xml", message("<7>", "Twice")),
+            (inbox + "7.xml", message(nil, "Draft", read)),
+            (archived + "0.xml", message("<4>", "Moved")),
+            ("Local/com.microsoft.__Attachments/9", "one"), ("Local/com.microsoft.__Attachments/8", "six"),
+            (contacts, "<contacts>\(contact("Ben", "3"))\(contact("Anna", "1"))</contacts>"),
+        ]))
+
+        let difference = newer.difference(from: older)
+        XCTAssertEqual(difference.added.map(\.title), ["Added", "Twice"])
+        XCTAssertEqual(difference.removed.map(\.title), ["Removed"])
+        XCTAssertEqual(difference.unchangedCount, 4)
+        XCTAssertEqual(difference.addedFolders.map(\.path), [["Archive"]])
+        XCTAssertEqual(difference.removedFolders, [])
+        let changes = Dictionary(uniqueKeysWithValues: difference.changed.map { ($0.newer.title ?? "", $0) })
+        XCTAssertEqual(changes.mapValues(\.fields), ["Read later": ["OPFMessageGetIsRead"], "Moved": [], "Other file": ["OPFMessageCopyAttachmentList"],
+                                                     "Draft": ["OPFMessageGetIsRead"], "Ben": ["OPFContactCopyHomePhone"]])
+        XCTAssertEqual(changes.filter { $0.value.isMoved }.map(\.key), ["Moved"])
+        XCTAssertEqual(changes["Moved"]?.older.folder, ["Inbox"])
+        XCTAssertEqual(changes["Ben"]?.older.id, OlmItemID(path: contacts, index: 1))
+
+        let reversed = older.difference(from: newer)
+        XCTAssertEqual(reversed.added, difference.removed)
+        XCTAssertEqual(Set(reversed.removed), Set(difference.added))
+        XCTAssertEqual(reversed.removedFolders, difference.addedFolders)
+    }
+
+    func testSamplesAreTheSameAsThemselves() throws {
+        for name in ["outlook_example", "bill_rapp"] {
+            let file = try sample(name)
+            let difference = file.difference(from: try sample(name))
+            XCTAssertTrue(difference.isEmpty, name)
+            XCTAssertEqual(difference.unchangedCount, file.accounts.flatMap(\.allFolders).reduce(0) { $0 + file.itemCount(of: $1) })
+        }
+        let difference = try sample("bill_rapp").difference(from: sample("outlook_example"))
+        XCTAssertEqual(difference.unchangedCount, 1, "Both archives have the contact named tom, with the same fields.")
+    }
+
     // MARK: XML
+
+    func testXML() throws {
+        let element = try XCTUnwrap(OlmElement(document: Data("<?xml version=\"1.0\"?>\n<a x='1'><b>1</b> <c/><d>2<e>3</d></a>\n".utf8)))
+        func xml(_ element: OlmElement?) -> String? {
+            return element.map { String(decoding: $0.xml, as: UTF8.self) }
+        }
+        XCTAssertEqual(xml(element), "<a x='1'><b>1</b> <c/><d>2<e>3</d></a>")
+        XCTAssertEqual(element.children.map(xml), ["<b>1</b>", "<c/>", "<d>2<e>3</d>"])
+        XCTAssertEqual(xml(element.child("d")?.children.first), "<e>3", "The element has no end tag.")
+        XCTAssertEqual(xml(OlmElement(document: Data("<a><b>cut".utf8))), "<a><b>cut")
+    }
 
     func testElements() throws {
         func text(_ xml: String) -> String? {

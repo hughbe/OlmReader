@@ -51,11 +51,25 @@ Every item has its XML `element`. The scanner reads what it can of XML that isn'
 
 ```swift
 message.element.child("OPFMessageGetMentionedMe")?.text
+message.element.xml                     // The element as it's written in the archive
 ```
 
 ### Checking an archive
 
 `check()` reads the whole archive and lists files that don't match their CRC-32, XML that's cut short, item counts that don't match, and attachments that aren't in the archive.
+
+### Comparing two archives
+
+`difference(from:)` lists the items that were added, removed, moved to another folder or changed since an older archive of the same mail, with the names of the elements that differ:
+
+```swift
+let difference = file.difference(from: older)
+for change in difference.changed {
+    print(change.newer.title ?? "", change.isMoved, change.fields)
+}
+```
+
+Outlook names a message's file by its place in its folder, so items are matched by their contents, Message-ID or title and not by path.
 
 ### ZIP archives
 

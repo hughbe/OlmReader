@@ -25,6 +25,7 @@ Microsoft hasn't published the format. Every item has its ``OlmElement``, for re
 - ``OlmAccount``
 - ``OlmFolder``
 - ``OlmProblem``
+- ``OlmDifference``
 
 ### Items
 
