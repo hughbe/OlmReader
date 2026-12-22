@@ -17,6 +17,7 @@ public struct OlmElement: Sendable {
     /// The names and values of the attributes, without the quotation marks.
     private let attributeRanges: [(name: Range<Int>, value: Range<Int>)]
     private let content: Range<Int>
+    private let whole: Range<Int>
     public let children: [OlmElement]
     /// Whether the element's end tag was found.
     public let isComplete: Bool
@@ -42,6 +43,11 @@ public struct OlmElement: Sendable {
         return nameRange.count == name.utf8.count && source[nameRange].elementsEqual(name.utf8)
     }
 
+    /// The element as it's written in the document, with its tags and everything in it.
+    public var xml: Data {
+        return source[whole]
+    }
+
     /// The text of an element that has no children, or an empty string for one that has.
     public var text: String {
         return children.isEmpty ? decode(content) : ""
@@ -57,17 +63,18 @@ public struct OlmElement: Sendable {
         return OlmDate.parse(text)
     }
 
-    private init(source: Data, element: Open, end: Int, isComplete: Bool) {
+    private init(source: Data, element: Open, end: Int, tagEnd: Int, isComplete: Bool) {
         self.source = source
         nameRange = element.name
         attributeRanges = element.attributes
         content = element.contentStart..<max(end, element.contentStart)
+        whole = element.name.lowerBound - 1..<max(tagEnd, element.contentStart)
         children = element.children
         self.isComplete = isComplete
     }
 
-    /// The document's root element, or nil if it has none.
-    init?(document: Data) {
+    /// Reads an XML document and gives its root element, or nil if it has none.
+    public init?(document: Data) {
         // The ranges are offsets in the document, so it can't be a slice.
         guard let root = document.withUnsafeBytes({ OlmElement.scan($0, source: document.startIndex == 0 ? document : Data(document)) }) else {
             return nil
@@ -161,9 +168,9 @@ public struct OlmElement: Sendable {
     private static func scan(_ bytes: UnsafeRawBufferPointer, source: Data) -> OlmElement? {
         var open: [Open] = []
         var root: OlmElement?
-        /// Ends the innermost element. Its content ends at `end`.
-        func close(at end: Int, isComplete: Bool) {
-            let closed = OlmElement(source: source, element: open.removeLast(), end: end, isComplete: isComplete)
+        /// Ends the innermost element. Its content ends at `end`, and its end tag, if it has one, at `tagEnd`.
+        func close(at end: Int, tagEnd: Int? = nil, isComplete: Bool) {
+            let closed = OlmElement(source: source, element: open.removeLast(), end: end, tagEnd: tagEnd ?? end, isComplete: isComplete)
             if open.isEmpty {
                 root = closed
             } else {
@@ -183,7 +190,8 @@ public struct OlmElement: Sendable {
                 // An end tag also ends the elements inside it that have none. One that matches nothing is passed over.
                 if let match = open.lastIndex(where: { bytes[$0.name].elementsEqual(bytes[start + 2..<name]) }) {
                     while open.count > match {
-                        close(at: start, isComplete: open.count == match + 1)
+                        let isMatch = open.count == match + 1
+                        close(at: start, tagEnd: isMatch ? min(end + 1, bytes.count) : nil, isComplete: isMatch)
                     }
                 }
                 position = min(end + 1, bytes.count)
