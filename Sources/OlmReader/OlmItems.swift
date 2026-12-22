@@ -372,6 +372,10 @@ public struct OlmAppointment: Sendable {
     public var reminderInterval: TimeInterval? { element.child("OPFCalendarEventCopyReminderDelta")?.number }
     public var isRecurring: Bool { element.flag("OPFCalendarEventIsRecurring") ?? false }
     public var recurrence: OlmRecurrence? { element.child("OPFCalendarEventCopyRecurrence").map(OlmRecurrence.init) }
+    /// The occurrences of a repeating appointment that were deleted, by when each would have started.
+    public var deletedOccurrences: [Date] { element.child("OPFCalendarEventCopyNegativeExceptions")?.children.compactMap(\.date) ?? [] }
+    /// For one changed occurrence of a repeating appointment, when it would have started without the change.
+    public var originalStartDate: Date? { element.date("OPFCalendarEventCopyRecurrenceId") }
     public var attachments: [OlmAttachment] { element.attachments("OPFCalendarEventCopyAttachmentList", archive: archive) }
     public var categories: [OlmCategory] { element.categories("OPFCalendarEventCopyCategoryList") }
 }

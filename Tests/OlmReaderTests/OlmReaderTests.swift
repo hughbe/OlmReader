@@ -101,6 +101,22 @@ final class OlmReaderTests: XCTestCase {
         XCTAssertEqual(weekly.startTimeZoneData?.hasPrefix("BEGIN:VCALENDAR\n"), true)
     }
 
+    /// Neither sample has a deleted or changed occurrence, so this archive is made from the elements in the format's schema.
+    func testOccurrences() throws {
+        let calendar = """
+            <?xml version="1.0" encoding="UTF-8"?><appointments>\
+            <appointment><OPFCalendarEventCopySummary>Series</OPFCalendarEventCopySummary><OPFCalendarEventCopyNegativeExceptions>\
+            <XMLElementDate>2018-06-25T17:30:00</XMLElementDate><XMLElementDate>2018-07-09T17:30:00</XMLElementDate></OPFCalendarEventCopyNegativeExceptions></appointment>\
+            <appointment><OPFCalendarEventCopySummary>Moved</OPFCalendarEventCopySummary>\
+            <OPFCalendarEventCopyRecurrenceId>2018-07-02T17:30:00</OPFCalendarEventCopyRecurrenceId></appointment></appointments>
+            """
+        let file = try OlmFile(data: archive([("Local/Calendar/Calendar.xml", calendar)]))
+        let folder = try XCTUnwrap(file.accounts.flatMap(\.folders).first { $0.kind == .calendar })
+        let events = file.items(in: folder).compactMap { if case let .appointment(event) = $0 { return event } else { return nil } }
+        XCTAssertEqual(events.map(\.deletedOccurrences), [[try date("2018-06-25T17:30:00Z"), try date("2018-07-09T17:30:00Z")], []])
+        XCTAssertEqual(events.map(\.originalStartDate), [nil, try date("2018-07-02T17:30:00Z")])
+    }
+
     func testContactsTasksAndNotes() throws {
         let file = try sample("outlook_example")
         let items = file.accounts[0].folders.filter { $0.kind != .mail }.flatMap { file.items(in: $0) }
