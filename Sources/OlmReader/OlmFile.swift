@@ -68,14 +68,17 @@ public final class OlmFile: Sendable {
 
     /// The number of items in a folder. This reads the start of the folder's XML files, unless it's a mail folder.
     public func itemCount(of folder: OlmFolder) -> Int {
-        guard folder.kind != .mail else {
-            return folder.documentPaths.count
+        return folder.kind == .mail ? folder.documentPaths.count : folder.documentPaths.reduce(0) { $0 + itemCount(ofDocument: $1) }
+    }
+
+    /// The number of items one of the archive's XML files says it has. A mail message's file has one, and isn't read.
+    public func itemCount(ofDocument path: String) -> Int {
+        guard !path.contains(OlmFile.messagesFolder + "/") else {
+            return 1
         }
-        return folder.documentPaths.reduce(0) { count, path in
-            // The root element says how many items it has.
-            let start = (try? archive.contents(of: path)).map { Data($0.prefix(256)) }
-            return count + (start.flatMap(OlmElement.init(document:))?.attribute("elementCount").flatMap { Int($0) } ?? 0)
-        }
+        // The root element says how many items it has.
+        let start = (try? archive.contents(of: path)).map { Data($0.prefix(256)) }
+        return start.flatMap(OlmElement.init(document:))?.attribute("elementCount").flatMap { Int($0) }.map { max($0, 0) } ?? 0
     }
 
     /// Every item in a folder. For a large folder, `map(_:_:)` uses less memory.
