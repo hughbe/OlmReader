@@ -9,7 +9,8 @@ import XCTest
 
 final class OlmReaderTests: XCTestCase {
     private func sample(_ name: String) throws -> OlmFile {
-        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "olm", subdirectory: "Resources"))
+        // Looks up the folder, not the file: a lookup in a subfolder crashes in Foundation on Linux with Swift 5.9.
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "Resources", withExtension: nil)).appendingPathComponent("\(name).olm")
         return try OlmFile(contentsOf: url)
     }
 
