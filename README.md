@@ -1,0 +1,70 @@
+# OlmReader
+
+A Swift reader for .olm files, the archives that Outlook for Mac exports. It reads mail, attachments, calendars, contacts, tasks and notes.
+
+Microsoft hasn't published the format, so this is based on two archives that Outlook 2016 for Mac wrote. An archive is a ZIP file with an XML file for each message. Elements that OlmReader has no property for can still be read by name.
+
+## Installation
+
+```swift
+.package(url: "https://github.com/hughbe/OlmReader", from: "1.0.0")
+```
+
+## Usage
+
+```swift
+import OlmReader
+
+let file = try OlmFile(contentsOf: url)
+for account in file.accounts {
+    account.name                        // "anna@example.com", or nil for the folders stored on the Mac
+    for folder in account.allFolders {
+        folder.path                     // ["Inbox", "Projects"]
+        folder.kind                     // .mail, .calendar, .contacts, .tasks or .notes
+        for item in file.items(in: folder) {
+            if case let .message(message) = item {
+                message.subject
+                message.from.first?.address
+                message.sentDate
+                message.htmlBody
+                try message.attachments.first?.data()
+            }
+        }
+    }
+}
+```
+
+Opening an archive reads only its list of files, and the file is mapped into memory, so a large archive opens quickly.
+
+### Large folders
+
+`map(_:_:)` reads a folder's items on several threads and keeps only what you return for each:
+
+```swift
+let rows = file.map(folder) { item, id in (id, item.title) }
+let item = try file.item(rows[0].0)     // Reads one item again
+```
+
+### Other elements
+
+Every item has its XML `element`. The scanner reads what it can of XML that isn't well formed, because Outlook writes some characters that XML doesn't allow.
+
+```swift
+message.element.child("OPFMessageGetMentionedMe")?.text
+```
+
+### Checking an archive
+
+`check()` reads the whole archive and lists files that don't match their CRC-32, XML that's cut short, item counts that don't match, and attachments that aren't in the archive.
+
+### ZIP archives
+
+`ZipArchive` reads any ZIP archive whose files are stored or deflated, including ZIP64 archives. It doesn't read encrypted files.
+
+## Notes on the format
+
+- Dates are in UTC, though nothing in the XML says so.
+- A plain text body is also written into the HTML element. `htmlBody` is nil for those messages.
+- An HTML body can name an old charset in a `<meta>` tag. The text is already decoded, so ignore the tag.
+- The size written for an attachment is about a third larger than the file. `size` is the file's size in the archive.
+- Some numbers are written like `1E0`.
