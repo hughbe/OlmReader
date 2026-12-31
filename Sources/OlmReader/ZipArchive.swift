@@ -48,7 +48,7 @@ public struct ZipArchive: Sendable {
         case tooLarge(String)
     }
 
-    private let source: ArchiveBytes
+    let source: any ArchiveSource
     public let limits: OlmLimits?
     private let budget: ArchiveBudget?
     /// The entries, in the order the central directory lists them.
@@ -63,7 +63,11 @@ public struct ZipArchive: Sendable {
     }
 
     public init(contentsOf url: URL, limits: OlmLimits?) throws {
-        try self.init(data: Data(contentsOf: url, options: .mappedIfSafe), limits: limits)
+        #if canImport(Darwin) || canImport(Glibc)
+        try self.init(source: ArchiveFile(url, noFollow: limits != nil), limits: limits)
+        #else
+        try self.init(data: Data(contentsOf: url), limits: limits)
+        #endif
     }
 
     public init(data: Data) throws {
@@ -71,7 +75,11 @@ public struct ZipArchive: Sendable {
     }
 
     public init(data: Data, limits: OlmLimits?) throws {
-        let source = ArchiveBytes(data: data)
+        try self.init(source: ArchiveBytes(data: data), limits: limits)
+    }
+
+    init(source: any ArchiveSource, limits: OlmLimits?) throws {
+        try source.check()
         let directory = try Self.findDirectory(in: source)
         if let limits {
             guard directory.range.count <= limits.maxDirectoryBytes, directory.count <= limits.maxEntries
@@ -84,6 +92,7 @@ public struct ZipArchive: Sendable {
         directoryData = try source.read(at: directoryStart, count: directory.range.count)
         (entries, positions) = try Self.readEntries(in: directoryData, before: directoryStart,
                                                    count: directory.count, limits: limits)
+        try source.check()
     }
 
     /// Path lookup keeps the last occurrence. The ordered entries retain duplicates.
@@ -93,6 +102,7 @@ public struct ZipArchive: Sendable {
 
     /// The caller can lower the entry ceiling. With archive limits, verification is mandatory.
     public func contents(of entry: Entry, limit: Int = .max, verifying: Bool = false) throws -> Data {
+        try source.check()
         let damaged = ReadError.damaged(entry.path)
         guard !entry.isEncrypted else { throw ReadError.encrypted(entry.path) }
         guard entry.size <= min(limit, limits?.maxEntryBytes ?? .max),
@@ -134,6 +144,7 @@ public struct ZipArchive: Sendable {
         if (verifying || limits != nil) && Inflate.crc32(contents) != entry.crc32 {
             throw ReadError.wrongChecksum(entry.path)
         }
+        try source.check()
         return contents
     }
 
@@ -147,7 +158,7 @@ public struct ZipArchive: Sendable {
 
     // MARK: Central directory
 
-    private static func findDirectory(in source: ArchiveBytes) throws -> (range: Range<Int>, count: Int) {
+    private static func findDirectory(in source: any ArchiveSource) throws -> (range: Range<Int>, count: Int) {
         // One bounded tail read covers even the longest legal archive comment.
         let length = min(source.size, 22 + 0xFFFF)
         guard length >= 22, source.size <= Int.max / 2 else { throw ReadError.notAnArchive }
@@ -194,6 +205,7 @@ public struct ZipArchive: Sendable {
         var positions = [String: Int]()
         var position = 0
         while position < data.count {
+            try checkCancellation()
             guard entries.count < count, data.count - position >= 46 else { throw ReadError.notAnArchive }
             let p = position
             guard data.uint32(at: p) == 0x0201_4B50, let flags = data.uint16(at: p + 8),
@@ -276,18 +288,5 @@ private extension Data {
             return nil
         }
         return value
-    }
-}
-
-private struct ArchiveBytes: Sendable {
-    let data: Data
-    var size: Int { data.count }
-
-    func read(at offset: Int, count: Int) throws -> Data {
-        guard offset >= 0, count >= 0, offset <= size, count <= size - offset else {
-            throw ZipArchive.ReadError.notAnArchive
-        }
-        let start = data.startIndex + offset
-        return Data(data[start..<start + count])
     }
 }

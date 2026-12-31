@@ -39,7 +39,7 @@ public final class OlmFile: Sendable {
     /// The accounts, with the folders stored on the Mac first.
     public let accounts: [OlmAccount]
 
-    /// Opens an archive. The file is mapped into memory where that's possible, so a large one doesn't have to fit in memory.
+    /// Opens an archive. On Darwin and Linux the URL stays open for positional reads.
     public convenience init(contentsOf url: URL) throws {
         try self.init(contentsOf: url, limits: nil)
     }
@@ -63,6 +63,7 @@ public final class OlmFile: Sendable {
             throw ReadError.notAnArchive
         }
         accounts = try OlmFile.readAccounts(archive.entries, limits: archive.limits)
+        try archive.source.check()
         guard !accounts.isEmpty else {
             throw ReadError.notAnOlmFile
         }
@@ -120,12 +121,82 @@ public final class OlmFile: Sendable {
         return results.values.flatMap { $0 ?? [] }
     }
 
+    /// Visits a folder in directory order. A document failure is reported once
+    /// and the visit continues. A missing attachment does not hide a readable item.
+    /// Source errors, cancellation, the total budget and callback errors stop the visit.
+    public func visit(_ folder: OlmFolder, failed: (OlmVisitIssue) throws -> Void,
+                      _ consume: (OlmItem, OlmItemID) throws -> Void) throws {
+        try archive.source.check()
+        for (position, index) in folder.documentIndices.enumerated() {
+            try checkCancellation()
+            guard archive.entries.indices.contains(index),
+                  archive.entries[index].path == folder.documentPaths[position] else { throw ReadError.notAnOlmFile }
+            let entry = archive.entries[index]
+            func report(_ kind: OlmVisitIssue.Kind) throws {
+                try failed(OlmVisitIssue(path: entry.path, directoryIndex: index, kind: kind))
+                try checkCancellation()
+            }
+            let root: OlmElement
+            do {
+                root = try parse(archive.contents(of: entry, verifying: true), path: entry.path)
+            } catch let error as ZipArchive.ReadError {
+                try report(.problem(.unreadable(error)))
+                continue
+            } catch ReadError.notXML {
+                try report(.problem(.notXML))
+                continue
+            } catch let limit as OlmLimitError where limit == .xml || limit == .attachments {
+                try report(.limit(limit))
+                continue
+            }
+            guard root.isComplete else {
+                try report(.problem(.cutShort))
+                continue
+            }
+            if let text = root.attribute("elementCount") {
+                guard let stated = Int(text) else {
+                    try report(.invalidCount)
+                    continue
+                }
+                guard stated == root.children.count else {
+                    try report(.problem(.wrongItemCount(stated: stated, found: root.children.count)))
+                    continue
+                }
+            }
+            if root.children.isEmpty { try report(.noItems) }
+            for (offset, child) in root.children.enumerated() {
+                try checkCancellation()
+                guard let item = OlmItem(child, archive: archive) else {
+                    try report(.unknownItem(index: offset))
+                    continue
+                }
+                for attachment in item.attachments {
+                    try checkCancellation()
+                    guard let path = attachment.path else {
+                        try report(.missingAttachmentPath)
+                        continue
+                    }
+                    if archive[path] == nil { try report(.problem(.missingAttachment(path: path))) }
+                }
+                try consume(item, OlmItemID(path: entry.path, index: offset, directoryIndex: index))
+            }
+        }
+        try archive.source.check()
+    }
+
     /// Reads one item.
     public func item(_ id: OlmItemID) throws -> OlmItem {
-        guard archive[id.path] != nil else {
-            throw ReadError.noSuchItem(id)
+        let root: OlmElement
+        if let index = id.directoryIndex {
+            guard archive.entries.indices.contains(index), archive.entries[index].path == id.path else {
+                throw ReadError.noSuchItem(id)
+            }
+            root = try parse(archive.contents(of: archive.entries[index], verifying: true), path: id.path)
+        } else {
+            guard archive[id.path] != nil else { throw ReadError.noSuchItem(id) }
+            root = try document(id.path)
         }
-        let items = try document(id.path).children
+        let items = root.children
         guard items.indices.contains(id.index), let item = OlmItem(items[id.index], archive: archive) else {
             throw ReadError.noSuchItem(id)
         }
@@ -143,6 +214,7 @@ public final class OlmFile: Sendable {
         }
         if let limits = archive.limits {
             for item in root.children {
+                try checkCancellation()
                 for name in ["OPFMessageCopyAttachmentList", "OPFCalendarEventCopyAttachmentList"] {
                     if let list = item.child(name), list.children.count > limits.maxAttachments {
                         throw OlmLimitError.attachments
@@ -172,8 +244,10 @@ public final class OlmFile: Sendable {
             contents = try archive.contents(of: entry, verifying: true)
         } catch let error as ZipArchive.ReadError {
             return [OlmProblem(path: entry.path, kind: .unreadable(error))]
-        } catch {
+        } catch is OlmLimitError {
             return [OlmProblem(path: entry.path, kind: .unreadable(.tooLarge(entry.path)))]
+        } catch {
+            return [OlmProblem(path: entry.path, kind: .unreadable(.damaged(entry.path)))]
         }
         guard entry.path.hasSuffix(".xml"), !OlmFile.isAttachment(entry.path) else {
             return []
@@ -214,6 +288,7 @@ public final class OlmFile: Sendable {
     /// A folder while the tree is being built.
     private final class Node {
         var paths: [String] = []
+        var indices: [Int] = []
         var children: [String: Node] = [:]
         /// The children's names in the archive's order.
         var order: [String] = []
@@ -235,7 +310,7 @@ public final class OlmFile: Sendable {
             let path = path + [name]
             let children = order.map { self.children[$0]!.folder(name: $0, path: path) }
             // A folder that has only other folders holds what they do.
-            return OlmFolder(name: name, path: path, kind: kind ?? children.first?.kind ?? .mail, children: children, documentPaths: paths)
+            return OlmFolder(name: name, path: path, kind: kind ?? children.first?.kind ?? .mail, children: children, documentPaths: paths, documentIndices: indices)
         }
     }
 
@@ -244,7 +319,9 @@ public final class OlmFile: Sendable {
         let local = Node()
         let accounts = Node()
         var hasLocal = false
-        for entry in entries where !isAttachment(entry.path) {
+        for (index, entry) in entries.enumerated() {
+            try checkCancellation()
+            guard !isAttachment(entry.path) else { continue }
             var names = entry.path.split(separator: "/").map(String.init)
             guard names.count <= (limits?.maxPathComponents ?? Int.max) else { throw OlmLimitError.folders }
             let file = entry.isFolder ? nil : names.popLast()
@@ -279,6 +356,7 @@ public final class OlmFile: Sendable {
             }
             if let file, file.lowercased().hasSuffix(".xml") {
                 node.paths.append(entry.path)
+                node.indices.append(index)
                 if !isMail {
                     // An address book has contacts and groups.
                     node.kind = OlmFolder.Kind(fileName: file) ?? node.kind
@@ -362,6 +440,7 @@ public struct OlmFolder: Sendable, Hashable {
     public let children: [OlmFolder]
     /// The paths of the folder's XML files in the archive.
     public let documentPaths: [String]
+    let documentIndices: [Int]
 
     /// This folder, and every folder below it.
     public var withDescendants: [OlmFolder] {
@@ -376,10 +455,34 @@ public struct OlmItemID: Sendable, Hashable {
     /// The item's place in the file.
     public let index: Int
 
+    /// Set for a visit, so a repeated path identifies the same occurrence on reread.
+    public let directoryIndex: Int?
+
     public init(path: String, index: Int) {
+        self.init(path: path, index: index, directoryIndex: nil)
+    }
+
+    fileprivate init(path: String, index: Int, directoryIndex: Int?) {
+        self.directoryIndex = directoryIndex
         self.path = path
         self.index = index
     }
+}
+
+/// A diagnostic from a serial visit. Directory indices distinguish repeated paths.
+public struct OlmVisitIssue: Error, Sendable, Hashable {
+    public enum Kind: Sendable, Hashable {
+        case problem(OlmProblem.Kind)
+        case limit(OlmLimitError)
+        case noItems
+        case unknownItem(index: Int)
+        case invalidCount
+        case missingAttachmentPath
+    }
+
+    public let path: String
+    public let directoryIndex: Int
+    public let kind: Kind
 }
 
 /// Something wrong with a file in an archive.

@@ -186,6 +186,7 @@ public struct OlmElement: Sendable {
 
         var position = 0
         while root == nil, let start = find(UInt8(ascii: "<"), in: bytes, from: position), start + 1 < bytes.count {
+            try checkCancellation()
             switch bytes[start + 1] {
             case UInt8(ascii: "!"), UInt8(ascii: "?"):
                 let terminator = bytes[start...].starts(with: "<![CDATA[".utf8) ? "]]>" : bytes[start...].starts(with: "<!--".utf8) ? "-->" : ">"
@@ -244,6 +245,7 @@ public struct OlmElement: Sendable {
         var attributes: [(name: Range<Int>, value: Range<Int>)] = []
         var position = start
         while position < bytes.count {
+            if position & 4095 == 0 { try checkCancellation() }
             let byte = bytes[position]
             if byte == UInt8(ascii: ">") {
                 return (attributes, position + 1, bytes[position - 1] == UInt8(ascii: "/"))

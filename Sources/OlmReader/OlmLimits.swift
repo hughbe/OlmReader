@@ -31,7 +31,7 @@ public struct OlmLimits: Sendable {
 }
 
 /// An archive-wide or document limit. Individual member limits use ZipArchive.ReadError.tooLarge.
-public enum OlmLimitError: Error, Sendable, Equatable {
+public enum OlmLimitError: Error, Sendable, Hashable {
     case directory, total, folders, xml, attachments
 }
 

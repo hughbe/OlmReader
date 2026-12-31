@@ -34,7 +34,9 @@ for account in file.accounts {
 }
 ```
 
-Opening an archive reads only its list of files, and the file is mapped into memory, so a large archive opens quickly.
+On Darwin and Linux, opening a file URL retains the directory and an open file descriptor. Entry reads use offsets. Keep access to the URL for as long as you use the archive or its attachments. Supplying limits also refuses final-component symbolic links.
+
+Use `try file.visit(folder, failed: { issue in ... }) { item, id in ... }` for a serial read with explicit diagnostics. Each XML entry is checksum-verified. The visitor ID distinguishes repeated paths. A missing attachment is reported and its readable item is still delivered. A failed document is reported and skipped. The visit throws on source changes, cancellation, archive budget exhaustion or errors from either closure. Cancellation is cooperative. The portable decoder checks between entries and around each synchronous Inflate call.
 
 ### Large folders
 
