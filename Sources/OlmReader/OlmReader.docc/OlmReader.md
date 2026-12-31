@@ -22,6 +22,8 @@ Microsoft hasn't published the format. Every item has its ``OlmElement``, for re
 ### Archives
 
 - ``OlmFile``
+- ``OlmLimits``
+- ``OlmLimitError``
 - ``OlmAccount``
 - ``OlmFolder``
 - ``OlmProblem``

@@ -41,16 +41,28 @@ public final class OlmFile: Sendable {
 
     /// Opens an archive. The file is mapped into memory where that's possible, so a large one doesn't have to fit in memory.
     public convenience init(contentsOf url: URL) throws {
-        try self.init(data: Data(contentsOf: url, options: .mappedIfSafe))
+        try self.init(contentsOf: url, limits: nil)
     }
 
-    public init(data: Data) throws {
+    public convenience init(contentsOf url: URL, limits: OlmLimits?) throws {
+        try self.init(opening: ZipArchive(contentsOf: url, limits: limits))
+    }
+
+    public convenience init(data: Data) throws {
+        try self.init(data: data, limits: nil)
+    }
+
+    public convenience init(data: Data, limits: OlmLimits?) throws {
+        try self.init(opening: ZipArchive(data: data, limits: limits))
+    }
+
+    private init(opening open: @autoclosure () throws -> ZipArchive) throws {
         do {
-            archive = try ZipArchive(data: data)
+            archive = try open()
         } catch ZipArchive.ReadError.notAnArchive {
             throw ReadError.notAnArchive
         }
-        accounts = OlmFile.readAccounts(archive.entries)
+        accounts = try OlmFile.readAccounts(archive.entries, limits: archive.limits)
         guard !accounts.isEmpty else {
             throw ReadError.notAnOlmFile
         }
@@ -122,8 +134,21 @@ public final class OlmFile: Sendable {
 
     /// The root element of one of the archive's XML files.
     public func document(_ path: String) throws -> OlmElement {
-        guard let root = OlmElement(document: try archive.contents(of: path)) else {
+        return try parse(archive.contents(of: path), path: path)
+    }
+
+    private func parse(_ data: Data, path: String) throws -> OlmElement {
+        guard let root = try OlmElement(document: data, maxNodes: archive.limits?.maxXMLNodes) else {
             throw ReadError.notXML(path: path)
+        }
+        if let limits = archive.limits {
+            for item in root.children {
+                for name in ["OPFMessageCopyAttachmentList", "OPFCalendarEventCopyAttachmentList"] {
+                    if let list = item.child(name), list.children.count > limits.maxAttachments {
+                        throw OlmLimitError.attachments
+                    }
+                }
+            }
         }
         return root
     }
@@ -148,12 +173,17 @@ public final class OlmFile: Sendable {
         } catch let error as ZipArchive.ReadError {
             return [OlmProblem(path: entry.path, kind: .unreadable(error))]
         } catch {
-            return []
+            return [OlmProblem(path: entry.path, kind: .unreadable(.tooLarge(entry.path)))]
         }
         guard entry.path.hasSuffix(".xml"), !OlmFile.isAttachment(entry.path) else {
             return []
         }
-        guard let root = OlmElement(document: contents) else {
+        let root: OlmElement
+        do {
+            root = try parse(contents, path: entry.path)
+        } catch is OlmLimitError {
+            return [OlmProblem(path: entry.path, kind: .unreadable(.tooLarge(entry.path)))]
+        } catch {
             return [OlmProblem(path: entry.path, kind: .notXML)]
         }
         guard root.isComplete else {
@@ -189,10 +219,12 @@ public final class OlmFile: Sendable {
         var order: [String] = []
         var kind: OlmFolder.Kind?
 
-        func child(_ name: String) -> Node {
+        func child(_ name: String, remaining: inout Int) throws -> Node {
             if let child = children[name] {
                 return child
             }
+            guard remaining > 0 else { throw OlmLimitError.folders }
+            remaining -= 1
             let child = Node()
             children[name] = child
             order.append(name)
@@ -207,12 +239,14 @@ public final class OlmFile: Sendable {
         }
     }
 
-    private static func readAccounts(_ entries: [ZipArchive.Entry]) -> [OlmAccount] {
+    private static func readAccounts(_ entries: [ZipArchive.Entry], limits: OlmLimits?) throws -> [OlmAccount] {
+        var remaining = limits?.maxFolders ?? Int.max
         let local = Node()
         let accounts = Node()
         var hasLocal = false
         for entry in entries where !isAttachment(entry.path) {
             var names = entry.path.split(separator: "/").map(String.init)
+            guard names.count <= (limits?.maxPathComponents ?? Int.max) else { throw OlmLimitError.folders }
             let file = entry.isFolder ? nil : names.popLast()
             guard let top = names.first, top == "Local" || top == "Accounts" else {
                 continue
@@ -224,7 +258,7 @@ public final class OlmFile: Sendable {
                 hasLocal = true
                 node = local
             } else if let account = names.first {
-                node = accounts.child(account)
+                node = try accounts.child(account, remaining: &remaining)
                 names.removeFirst()
             } else {
                 continue
@@ -238,7 +272,7 @@ public final class OlmFile: Sendable {
                 continue
             }
             for name in names {
-                node = node.child(name)
+                node = try node.child(name, remaining: &remaining)
                 if isMail {
                     node.kind = .mail
                 }

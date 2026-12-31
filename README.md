@@ -75,6 +75,18 @@ Outlook names a message's file by its place in its folder, so items are matched 
 
 `ZipArchive` reads any ZIP archive whose files are stored or deflated, including ZIP64 archives. It doesn't read encrypted files.
 
+### Bounded reads
+
+Supply `OlmLimits` to `OlmFile` or `ZipArchive` to verify each entry's CRC-32 and bound directory size, entry count, compressed and decoded bytes, folder depth and count, XML structure and attachments. Choose limits appropriate for your workload. For example, a small preview could use these values.
+
+```swift
+let limits = OlmLimits(maxDirectoryBytes: 16 << 20, maxEntries: 50_000,
+                       maxEntryBytes: 8 << 20, maxTotalBytes: 256 << 20)
+let preview = try OlmFile(contentsOf: url, limits: limits)
+```
+
+The total is shared across copies and includes repeated reads, checksum failures and `check()`. The original initializers retain optional verification and no configurable ceilings. Both modes require a complete directory, exact decoded lengths and a complete DEFLATE stream.
+
 ## Notes on the format
 
 - Dates are in UTC, though nothing in the XML says so.
