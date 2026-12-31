@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import Inflate
 
 /// The files in a ZIP archive, read one at a time.
 ///
@@ -125,25 +124,7 @@ public struct ZipArchive: Sendable {
 
         // Reserve before extraction. A failed checksum still costs work.
         try budget?.reserve(entry.size)
-        let stored = try source.read(at: start, count: entry.compressedSize)
-        let contents: Data
-        if entry.method == 0 {
-            contents = stored
-        } else {
-            do {
-                let result = try stored.withUnsafeBytes {
-                    try Inflate.decompress($0, format: .deflate, sizeHint: min(entry.size, 64 << 10), limit: entry.size)
-                }
-                guard result.inputCount == stored.count else { throw damaged }
-                contents = result.data
-            } catch {
-                throw damaged
-            }
-        }
-        guard contents.count == entry.size else { throw damaged }
-        if (verifying || limits != nil) && Inflate.crc32(contents) != entry.crc32 {
-            throw ReadError.wrongChecksum(entry.path)
-        }
+        let contents = try extract(entry, at: start, verifying: verifying || limits != nil)
         try source.check()
         return contents
     }

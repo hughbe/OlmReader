@@ -89,6 +89,17 @@ let preview = try OlmFile(contentsOf: url, limits: limits)
 
 The total is shared across copies and includes repeated reads, checksum failures and `check()`. The original initializers retain optional verification and no configurable ceilings. Both modes require a complete directory, exact decoded lengths and a complete DEFLATE stream.
 
+### Optional Apple Compression
+
+The default decoder is Inflate on every platform. To opt into Apple's streaming decoder, build the package with `-Xswiftc -DOLMREADER_USE_APPLE_COMPRESSION`. The flag must apply to the OlmReader target itself. The same setting on Linux keeps the portable implementation. Both implementations check the compressed and decoded lengths and follow the same CRC policy.
+
+On systems with Compression and zlib, the opt-in path uses raw DEFLATE through Compression and the system CRC-32. It checks cancellation between blocks. SwiftPM still resolves Inflate for portable builds and for the existing tests. There are no new package dependencies.
+
+```sh
+swift test
+swift test -Xswiftc -DOLMREADER_USE_APPLE_COMPRESSION
+```
+
 ## Notes on the format
 
 - Dates are in UTC, though nothing in the XML says so.
