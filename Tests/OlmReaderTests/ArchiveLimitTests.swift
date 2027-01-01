@@ -28,6 +28,22 @@ final class ArchiveLimitTests: XCTestCase {
         }
     }
 
+    /// Outlook writes all ones for the disks' numbers, other programs 0. Any other number is an archive in several files.
+    func testDiskNumbers() throws {
+        for wide in [false, true] {
+            for disk: UInt8 in [0, 1, 0xFF] {
+                var data = GeneratedZIP.make([.init("a", Data([1]))], zip64: wide)
+                let start = data.count - 22 + 4
+                data.replaceSubrange(start..<start + 4, with: Array(repeating: disk, count: 4))
+                if disk == 0 || (wide && disk == 0xFF) {
+                    XCTAssertEqual(try ZipArchive(data: data).contents(of: "a"), Data([1]))
+                } else {
+                    XCTAssertThrowsError(try ZipArchive(data: data))
+                }
+            }
+        }
+    }
+
     func testVerificationAndSharedBudget() throws {
         for deflated in [false, true] {
             let bytes = Data(repeating: 7, count: 90_000)

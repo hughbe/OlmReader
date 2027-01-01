@@ -148,12 +148,12 @@ public struct ZipArchive: Sendable {
         let last = length - 22
         guard let end = stride(from: last, through: 0, by: -1).first(where: {
             data.uint32(at: $0) == 0x0605_4B50 && data.uint16(at: $0 + 20) == UInt16(last - $0)
-        }), data.uint32(at: end + 4) == 0,
+        }), let disk = data.uint16(at: end + 4), let directoryDisk = data.uint16(at: end + 6),
               let diskCount = data.uint16(at: end + 8), let count = data.uint16(at: end + 10),
               let size = data.uint32(at: end + 12), let offset = data.uint32(at: end + 16)
         else { throw ReadError.notAnArchive }
 
-        // Outlook can write a ZIP64 locator even for a small archive.
+        // Outlook writes a ZIP64 record even for a small archive, and all ones for every number here, the disks' too.
         let locator = base + end - 20
         if locator >= 0 {
             let bytes = try source.read(at: locator, count: 20)
@@ -166,6 +166,7 @@ public struct ZipArchive: Sendable {
                       let n = wide.int64(at: 32), wide.int64(at: 24) == n,
                       let length = wide.int64(at: 40), let start = wide.int64(at: 48),
                       start <= record, length == record - start,
+                      disk == 0 || disk == .max, directoryDisk == 0 || directoryDisk == .max,
                       (count == .max || count == n), (diskCount == .max || diskCount == n),
                       (size == .max || size == length), (offset == .max || offset == start)
                 else { throw ReadError.notAnArchive }
@@ -173,7 +174,7 @@ public struct ZipArchive: Sendable {
             }
         }
         guard let start = Int(exactly: offset), let length = Int(exactly: size),
-              diskCount == count, start <= base + end, length == base + end - start else {
+              disk == 0, directoryDisk == 0, diskCount == count, start <= base + end, length == base + end - start else {
             throw ReadError.notAnArchive
         }
         return (start..<base + end, Int(count))

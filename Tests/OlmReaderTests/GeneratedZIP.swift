@@ -85,8 +85,9 @@ enum GeneratedZIP {
             append32(1, to: &archive)
         }
         append32(0x0605_4B50, to: &archive)
-        append16(0, to: &archive)
-        append16(0, to: &archive)
+        // As Outlook writes it: the ZIP64 record has the disks' numbers too.
+        append16(zip64 ? .max : 0, to: &archive)
+        append16(zip64 ? .max : 0, to: &archive)
         append16(zip64 ? .max : UInt16(files.count), to: &archive)
         append16(zip64 ? .max : UInt16(files.count), to: &archive)
         append32(zip64 ? .max : UInt32(directory.count), to: &archive)
