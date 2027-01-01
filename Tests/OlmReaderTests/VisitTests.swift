@@ -9,12 +9,30 @@ final class VisitTests: XCTestCase {
         Data("<emails><email><OPFMessageCopySubject>\(title)</OPFMessageCopySubject></email></emails>".utf8)
     }
 
+    func testMapAndVisitKeepTheOriginalIDForAUniquePath() throws {
+        let file = try OlmFile(data: GeneratedZIP.make([(path, message("Only"))]))
+        let inbox = try XCTUnwrap(file.accounts.first?.folders.first)
+        let mapped = file.map(inbox) { _, id in id }
+        var visited = [OlmItemID]()
+        try file.visit(inbox, failed: { throw $0 }) { _, id in visited.append(id) }
+        let original = OlmItemID(path: path, index: 0)
+        XCTAssertEqual(mapped, [original])
+        XCTAssertEqual(visited, mapped)
+        XCTAssertEqual(Set(visited + mapped).count, 1)
+        XCTAssertNil(try XCTUnwrap(visited.first).directoryIndex)
+        XCTAssertEqual(try file.item(original).title, "Only")
+    }
+
     func testDuplicateEntriesAndDeferredRereads() throws {
         let bytes = GeneratedZIP.make([(path, message("First")), (path, message("Last"))])
         let file = try OlmFile(data: bytes)
         let inbox = try XCTUnwrap(file.accounts.first?.folders.first)
         var ids = [OlmItemID]()
         try file.visit(inbox, failed: { throw $0 }) { _, id in ids.append(id) }
+        let mapped = file.map(inbox) { item, id in (item.title, id) }
+        XCTAssertEqual(mapped.map { $0.0 }, ["First", "Last"])
+        XCTAssertEqual(mapped.map { $0.1 }, ids)
+        XCTAssertEqual(Set(ids).count, 2)
         XCTAssertEqual(ids.compactMap(\.directoryIndex), [0, 1])
         XCTAssertEqual(try ids.map { try file.item($0).title }, ["First", "Last"])
         XCTAssertEqual(try file.item(OlmItemID(path: path, index: 0)).title, "Last")

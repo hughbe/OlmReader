@@ -110,11 +110,15 @@ public final class OlmFile: Sendable {
         let batch = 16
         DispatchQueue.concurrentPerform(iterations: (paths.count + batch - 1) / batch) { iteration in
             for index in iteration * batch..<min((iteration + 1) * batch, paths.count) {
-                guard let root = try? document(paths[index]) else {
-                    continue
-                }
+                let directoryIndex = folder.documentIndices[index]
+                guard archive.entries.indices.contains(directoryIndex) else { continue }
+                let entry = archive.entries[directoryIndex]
+                guard entry.path == paths[index],
+                      let root = try? parse(archive.contents(of: entry), path: entry.path) else { continue }
                 results.set(root.children.enumerated().compactMap { position, element in
-                    OlmItem(element, archive: archive).map { transform($0, OlmItemID(path: paths[index], index: position)) }
+                    OlmItem(element, archive: archive).map {
+                        transform($0, OlmItemID(entry: entry, directoryIndex: directoryIndex, index: position))
+                    }
                 }, at: index)
             }
         }
@@ -178,7 +182,7 @@ public final class OlmFile: Sendable {
                     }
                     if archive[path] == nil { try report(.problem(.missingAttachment(path: path))) }
                 }
-                try consume(item, OlmItemID(path: entry.path, index: offset, directoryIndex: index))
+                try consume(item, OlmItemID(entry: entry, directoryIndex: index, index: offset))
             }
         }
         try archive.source.check()
@@ -455,17 +459,19 @@ public struct OlmItemID: Sendable, Hashable {
     /// The item's place in the file.
     public let index: Int
 
-    /// Set for a visit, so a repeated path identifies the same occurrence on reread.
+    /// Only set by `map` and `visit` when the path occurs more than once in the directory.
     public let directoryIndex: Int?
 
     public init(path: String, index: Int) {
-        self.init(path: path, index: index, directoryIndex: nil)
-    }
-
-    fileprivate init(path: String, index: Int, directoryIndex: Int?) {
-        self.directoryIndex = directoryIndex
         self.path = path
         self.index = index
+        self.directoryIndex = nil
+    }
+
+    fileprivate init(entry: ZipArchive.Entry, directoryIndex: Int, index: Int) {
+        self.path = entry.path
+        self.index = index
+        self.directoryIndex = entry.hasRepeatedPath ? directoryIndex : nil
     }
 }
 

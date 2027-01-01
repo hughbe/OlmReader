@@ -16,6 +16,7 @@ public struct ZipArchive: Sendable {
         public let path: String
         /// Compare the original bytes even when the displayed name needed decoding.
         let nameBytes: Data
+        var hasRepeatedPath = false
         /// The size of the contents in bytes.
         public let size: Int
         /// The size of the contents as they are in the archive.
@@ -222,8 +223,11 @@ public struct ZipArchive: Sendable {
             let compressedSize = try value(packed)
             let headerOffset = try value(local)
             guard headerOffset <= directoryStart - 30 else { throw ReadError.notAnArchive }
-            positions[path] = entries.count
-            entries.append(Entry(path: path, nameBytes: nameBytes, size: size, compressedSize: compressedSize,
+            // Mark the first occurrence as well as each later one, even for identical contents.
+            let previous = positions.updateValue(entries.count, forKey: path)
+            if let previous { entries[previous].hasRepeatedPath = true }
+            entries.append(Entry(path: path, nameBytes: nameBytes, hasRepeatedPath: previous != nil,
+                                 size: size, compressedSize: compressedSize,
                                  crc32: crc, method: method, isEncrypted: flags & 1 != 0,
                                  dosDateTime: time, headerOffset: headerOffset))
             position += length

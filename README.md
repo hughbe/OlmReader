@@ -36,7 +36,7 @@ for account in file.accounts {
 
 On Darwin and Linux, opening a file URL retains the directory and an open file descriptor. Entry reads use offsets. Keep access to the URL for as long as you use the archive or its attachments. Supplying limits also refuses final-component symbolic links.
 
-Use `try file.visit(folder, failed: { issue in ... }) { item, id in ... }` for a serial read with explicit diagnostics. Each XML entry is checksum-verified. The visitor ID distinguishes repeated paths. A missing attachment is reported and its readable item is still delivered. A failed document is reported and skipped. The visit throws on source changes, cancellation, archive budget exhaustion or errors from either closure. Cancellation is cooperative. The portable decoder checks between entries and around each synchronous Inflate call.
+Use `try file.visit(folder, failed: { issue in ... }) { item, id in ... }` for a serial read with explicit diagnostics. Each XML entry is checksum-verified. Both `map` and `visit` return the same IDs. Unique paths keep their path-and-item IDs. For repeated paths both methods read each occurrence and include its directory index in the ID. A missing attachment is reported and its readable item is still delivered. A failed document is reported and skipped. The visit throws on source changes, cancellation, archive budget exhaustion or errors from either closure. Cancellation is cooperative. The portable decoder checks between entries and around each synchronous Inflate call.
 
 ### Large folders
 
