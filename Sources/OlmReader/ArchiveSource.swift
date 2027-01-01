@@ -66,7 +66,7 @@ final class ArchiveFile: ArchiveSource {
     private let fd: Int32
     private let noFollow: Bool
     private let initial: Identity
-    var size: Int { Int(initial.bytes) }
+    let size: Int
 
     init(_ url: URL, noFollow: Bool) throws {
         try checkCancellation()
@@ -79,10 +79,11 @@ final class ArchiveFile: ArchiveSource {
         guard handle >= 0 else { throw OlmSourceError.unreadable }
         var info = stat()
         guard fstat(handle, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_size >= 0, info.st_size <= off_t(Int.max / 2) else {
+              info.st_size >= 0, let size = Int(exactly: info.st_size) else {
             close(handle)
             throw OlmSourceError.unreadable
         }
+        self.size = size
         initial = Identity(info)
         self.path = path
         self.noFollow = noFollow

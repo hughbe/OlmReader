@@ -56,7 +56,7 @@ extension ZipArchive {
                         try checkCancellation()
                         let before = stream.src_size
                         // One extra byte detects a size mismatch even at an exact block boundary.
-                        let capacity = min(blockSize, entry.size - output.count + 1)
+                        let capacity = min(blockSize - 1, entry.size - output.count) + 1
                         stream.dst_ptr = buffer
                         stream.dst_size = capacity
                         let flags = last ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0

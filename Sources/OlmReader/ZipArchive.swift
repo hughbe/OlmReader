@@ -116,10 +116,13 @@ public struct ZipArchive: Sendable {
               let flags = header.uint16(at: 6), let nameLength = header.uint16(at: 26),
               let extraLength = header.uint16(at: 28) else { throw damaged }
         guard flags & 1 == 0 else { throw ReadError.encrypted(entry.path) }
-        let start = entry.headerOffset + 30 + Int(nameLength) + Int(extraLength)
-        guard start <= directoryStart, entry.compressedSize <= directoryStart - start,
+        let nameStart = entry.headerOffset + 30
+        let fieldLength = Int(nameLength) + Int(extraLength)
+        guard fieldLength <= directoryStart - nameStart else { throw damaged }
+        let start = nameStart + fieldLength
+        guard entry.compressedSize <= directoryStart - start,
               nameLength == entry.nameBytes.count,
-              try source.read(at: entry.headerOffset + 30, count: Int(nameLength)) == entry.nameBytes
+              try source.read(at: nameStart, count: Int(nameLength)) == entry.nameBytes
         else { throw damaged }
         guard entry.method == 0 || entry.method == 8 else {
             throw ReadError.unsupportedMethod(entry.path, entry.method)
@@ -145,7 +148,7 @@ public struct ZipArchive: Sendable {
     private static func findDirectory(in source: any ArchiveSource) throws -> (range: Range<Int>, count: Int) {
         // One bounded tail read covers even the longest legal archive comment.
         let length = min(source.size, 22 + 0xFFFF)
-        guard length >= 22, source.size <= Int.max / 2 else { throw ReadError.notAnArchive }
+        guard length >= 22 else { throw ReadError.notAnArchive }
         let base = source.size - length
         let data = try source.read(at: base, count: length)
         let last = length - 22
@@ -239,12 +242,13 @@ public struct ZipArchive: Sendable {
     private static func zip64Values(in data: Data, range: Range<Int>) throws -> [Int] {
         var position = range.lowerBound
         while position < range.upperBound {
-            guard position + 4 <= range.upperBound, let id = data.uint16(at: position),
+            guard range.upperBound - position >= 4, let id = data.uint16(at: position),
                   let size = data.uint16(at: position + 2) else { throw ReadError.notAnArchive }
-            let end = position + 4 + Int(size)
-            guard end <= range.upperBound else { throw ReadError.notAnArchive }
+            let payload = position + 4
+            guard Int(size) <= range.upperBound - payload else { throw ReadError.notAnArchive }
+            let end = payload + Int(size)
             if id == 1 {
-                return try stride(from: position + 4, through: end - 8, by: 8).prefix(3).map {
+                return try stride(from: payload, through: end - 8, by: 8).prefix(3).map {
                     guard let value = data.int64(at: $0) else { throw ReadError.notAnArchive }
                     return value
                 }
@@ -270,10 +274,10 @@ private extension Data {
         return UInt32(low) | UInt32(high) << 16
     }
 
-    /// A 64-bit value that can be an offset in this data. Offsets are added to, so one near `Int.max` isn't returned.
+    /// A ZIP64 value representable on this platform. Callers check lengths against the remaining bytes.
     func int64(at offset: Int) -> Int? {
         guard let low = uint32(at: offset), let high = uint32(at: offset + 4),
-              let value = Int(exactly: UInt64(low) | UInt64(high) << 32), value <= Int.max / 2 else {
+              let value = Int(exactly: UInt64(low) | UInt64(high) << 32) else {
             return nil
         }
         return value

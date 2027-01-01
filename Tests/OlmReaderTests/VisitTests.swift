@@ -94,22 +94,39 @@ final class VisitTests: XCTestCase {
         #endif
     }
 
+    private struct Suffix: ArchiveSource {
+        let base: Int
+        let bytes: Data
+        let tailOnly: Bool
+        var size: Int { base + bytes.count }
+        func check() throws {}
+        func read(at offset: Int, count: Int) throws -> Data {
+            guard offset >= base, offset <= size, count >= 0, count <= size - offset,
+                  !tailOnly || offset >= size - 65_557 else {
+                throw OlmSourceError.unreadable
+            }
+            return bytes.subdata(in: offset - base..<offset - base + count)
+        }
+    }
+
+    func testArchiveSizesThroughIntMax() throws {
+        // Model a long prefix without allocating it, including the former 32-bit limit.
+        let body = Data(repeating: 0x5A, count: 70_000)
+        let files = [GeneratedZIP.File("payload", body)]
+        for (size, wide) in [(1 << 30, false), (Int.max, true)] {
+            let start = size - GeneratedZIP.make(files, zip64: wide).count
+            let bytes = GeneratedZIP.make(files, zip64: wide, base: start)
+            let source = Suffix(base: start, bytes: bytes, tailOnly: false)
+            let zip = try ZipArchive(source: source, limits: nil)
+            XCTAssertEqual(zip.entries.first?.headerOffset, start)
+            XCTAssertEqual(try zip.contents(of: "payload", verifying: true), body)
+        }
+    }
+
     func testOnlyTheTailIsNeededToListLargeOffsets() throws {
         guard let start = Int(exactly: UInt64(4_294_968_320)) else { return }
-        struct Suffix: ArchiveSource {
-            let base: Int
-            let bytes: Data
-            var size: Int { base + bytes.count }
-            func check() throws {}
-            func read(at offset: Int, count: Int) throws -> Data {
-                guard offset >= size - 65_557, offset >= base, offset <= size, count <= size - offset else {
-                    throw OlmSourceError.unreadable
-                }
-                return bytes.subdata(in: offset - base..<offset - base + count)
-            }
-        }
         let bytes = GeneratedZIP.make([.init(path, Data(count: 70_000))], zip64: true, base: start)
-        let zip = try ZipArchive(source: Suffix(base: start, bytes: bytes), limits: nil)
+        let zip = try ZipArchive(source: Suffix(base: start, bytes: bytes, tailOnly: true), limits: nil)
         XCTAssertEqual(zip.entries.first?.headerOffset, start)
     }
 }
