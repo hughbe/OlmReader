@@ -14,6 +14,8 @@ public struct ZipArchive: Sendable {
     public struct Entry: Sendable, Hashable {
         /// The path, with "/" between folders. A folder's ends with "/".
         public let path: String
+        /// Compare the original bytes even when the displayed name needed decoding.
+        let nameBytes: Data
         /// The size of the contents in bytes.
         public let size: Int
         /// The size of the contents as they are in the archive.
@@ -115,8 +117,8 @@ public struct ZipArchive: Sendable {
         guard flags & 1 == 0 else { throw ReadError.encrypted(entry.path) }
         let start = entry.headerOffset + 30 + Int(nameLength) + Int(extraLength)
         guard start <= directoryStart, entry.compressedSize <= directoryStart - start,
-              nameLength == entry.path.utf8.count,
-              try source.read(at: entry.headerOffset + 30, count: Int(nameLength)).elementsEqual(entry.path.utf8)
+              nameLength == entry.nameBytes.count,
+              try source.read(at: entry.headerOffset + 30, count: Int(nameLength)) == entry.nameBytes
         else { throw damaged }
         guard entry.method == 0 || entry.method == 8 else {
             throw ReadError.unsupportedMethod(entry.path, entry.method)
@@ -202,7 +204,8 @@ public struct ZipArchive: Sendable {
             let start = position + 46
             let name = start..<start + Int(nameLength)
             let extra = name.upperBound..<name.upperBound + Int(extraLength)
-            guard let path = String(data: data[name], encoding: .utf8) else { throw ReadError.notAnArchive }
+            let nameBytes = data[name]
+            let path = try decodeName(nameBytes, flags: flags)
             if limits != nil && flags & 1 != 0 { throw ReadError.encrypted(path) }
 
             // Sentinel fields consume ZIP64 values in this order. Never omit a damaged entry.
@@ -220,7 +223,7 @@ public struct ZipArchive: Sendable {
             let headerOffset = try value(local)
             guard headerOffset <= directoryStart - 30 else { throw ReadError.notAnArchive }
             positions[path] = entries.count
-            entries.append(Entry(path: path, size: size, compressedSize: compressedSize,
+            entries.append(Entry(path: path, nameBytes: nameBytes, size: size, compressedSize: compressedSize,
                                  crc32: crc, method: method, isEncrypted: flags & 1 != 0,
                                  dosDateTime: time, headerOffset: headerOffset))
             position += length

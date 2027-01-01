@@ -77,6 +77,8 @@ Outlook names a message's file by its place in its folder, so items are matched 
 
 `ZipArchive` reads any ZIP archive whose files are stored or deflated, including ZIP64 archives. It doesn't read encrypted files.
 
+Names marked as UTF-8 must be valid UTF-8. For unmarked names the reader tries UTF-8 first, then CP437. Local and directory names must match byte for byte.
+
 ### Bounded reads
 
 Supply `OlmLimits` to `OlmFile` or `ZipArchive` to verify each entry's CRC-32 and bound directory size, entry count, compressed and decoded bytes, folder depth and count, XML structure and attachments. Choose limits appropriate for your workload. For example, a small preview could use these values.

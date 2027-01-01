@@ -4,13 +4,19 @@ import Foundation
 /// mail archive or uses a system archiver.
 enum GeneratedZIP {
     struct File {
-        let path: String
+        let name: Data
+        let utf8: Bool
         let contents: Data
         let deflated: Bool
         let compressed: Data?
 
         init(_ path: String, _ contents: Data, deflated: Bool = false, compressed: Data? = nil) {
-            self.path = path
+            self.init(name: Data(path.utf8), contents, utf8: false, deflated: deflated, compressed: compressed)
+        }
+
+        init(name: Data, _ contents: Data, utf8: Bool, deflated: Bool = false, compressed: Data? = nil) {
+            self.name = name
+            self.utf8 = utf8
             self.contents = contents
             self.deflated = deflated || compressed != nil
             self.compressed = compressed
@@ -29,13 +35,14 @@ enum GeneratedZIP {
         var local = Data()
         var directory = Data()
         for file in files {
-            let name = Data(file.path.utf8)
+            let name = file.name
+            let flags: UInt16 = (encrypted ? 1 : 0) | (file.utf8 ? 0x0800 : 0)
             let compressed = file.compressed ?? (file.deflated ? rawDeflate(file.contents) : file.contents)
             let crc = crc32(file.contents)
             let offset = base + local.count
             append32(0x0403_4B50, to: &local)
             append16(zip64 ? 45 : 20, to: &local)
-            append16(encrypted ? 1 : 0, to: &local)
+            append16(flags, to: &local)
             append16(file.deflated ? 8 : 0, to: &local)
             append32(0, to: &local)
             append32(crc, to: &local)
@@ -49,7 +56,7 @@ enum GeneratedZIP {
             append32(0x0201_4B50, to: &directory)
             append16(zip64 ? 45 : 20, to: &directory)
             append16(zip64 ? 45 : 20, to: &directory)
-            append16(encrypted ? 1 : 0, to: &directory)
+            append16(flags, to: &directory)
             append16(file.deflated ? 8 : 0, to: &directory)
             append32(0, to: &directory)
             append32(crc, to: &directory)

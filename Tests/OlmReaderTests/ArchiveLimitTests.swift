@@ -3,6 +3,34 @@ import XCTest
 @testable import OlmReader
 
 final class ArchiveLimitTests: XCTestCase {
+    func testLegacyZIPNames() throws {
+        let name = Data("Caf".utf8) + Data([0x82]) + Data("/one.xml".utf8)
+        let body = Data("message".utf8)
+        let plain = Data("plain".utf8)
+        let files = [GeneratedZIP.File(name: name, body, utf8: false), .init("two.xml", plain)]
+        var data = GeneratedZIP.make(files)
+        let zip = try ZipArchive(data: data)
+        XCTAssertEqual(try zip.contents(of: "Café/one.xml"), body)
+        XCTAssertEqual(try zip.contents(of: "two.xml"), plain)
+
+        // Only the local name changes. It must still agree with the directory.
+        data[30 + 3] = 0x81
+        let changed = try ZipArchive(data: data)
+        XCTAssertThrowsError(try changed.contents(of: "Café/one.xml"))
+        XCTAssertEqual(try changed.contents(of: "two.xml"), plain)
+        let flagged = GeneratedZIP.make([.init(name: name, body, utf8: true)])
+        XCTAssertThrowsError(try ZipArchive(data: flagged))
+    }
+
+    func testUnflaggedAndFlaggedUTF8Names() throws {
+        let name = "Café/東京.xml"
+        for flag in [false, true] {
+            let data = GeneratedZIP.make([.init(name: Data(name.utf8), Data([1]), utf8: flag)])
+            let zip = try ZipArchive(data: data)
+            XCTAssertEqual(try zip.contents(of: name), Data([1]))
+        }
+    }
+
     private let path = "Local/com.microsoft.__Messages/Inbox/one.xml"
     private var limits: OlmLimits {
         OlmLimits(maxDirectoryBytes: 65_536, maxEntries: 10, maxEntryBytes: 256 << 10, maxTotalBytes: 512 << 10)
