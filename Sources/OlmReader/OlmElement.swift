@@ -75,8 +75,13 @@ public struct OlmElement: Sendable {
 
     /// Reads an XML document and gives its root element, or nil if it has none.
     public init?(document: Data) {
+        try? self.init(document: document, maxNodes: nil)
+    }
+
+    init?(document: Data, maxNodes: Int?) throws {
         // The ranges are offsets in the document, so it can't be a slice.
-        guard let root = document.withUnsafeBytes({ OlmElement.scan($0, source: document.startIndex == 0 ? document : Data(document)) }) else {
+        let source = document.startIndex == 0 ? document : Data(document)
+        guard let root = try source.withUnsafeBytes({ try OlmElement.scan($0, source: source, maxNodes: maxNodes) }) else {
             return nil
         }
         self = root
@@ -165,7 +170,8 @@ public struct OlmElement: Sendable {
     /// The deepest element in an .olm archive is 7 levels down.
     private static let maximumDepth = 64
 
-    private static func scan(_ bytes: UnsafeRawBufferPointer, source: Data) -> OlmElement? {
+    private static func scan(_ bytes: UnsafeRawBufferPointer, source: Data, maxNodes: Int?) throws -> OlmElement? {
+        var remaining = maxNodes ?? Int.max
         var open: [Open] = []
         var root: OlmElement?
         /// Ends the innermost element. Its content ends at `end`, and its end tag, if it has one, at `tagEnd`.
@@ -180,6 +186,7 @@ public struct OlmElement: Sendable {
 
         var position = 0
         while root == nil, let start = find(UInt8(ascii: "<"), in: bytes, from: position), start + 1 < bytes.count {
+            try checkCancellation()
             switch bytes[start + 1] {
             case UInt8(ascii: "!"), UInt8(ascii: "?"):
                 let terminator = bytes[start...].starts(with: "<![CDATA[".utf8) ? "]]>" : bytes[start...].starts(with: "<!--".utf8) ? "-->" : ">"
@@ -197,11 +204,14 @@ public struct OlmElement: Sendable {
                 position = min(end + 1, bytes.count)
             default:
                 let name = start + 1..<nameEnd(in: bytes, from: start + 1)
+                if maxNodes != nil && open.count >= maximumDepth { throw OlmLimitError.xml }
                 guard !name.isEmpty, open.count < maximumDepth else {
                     position = start + 1
                     continue
                 }
-                let tag = attributes(in: bytes, from: name.upperBound)
+                guard remaining > 0 else { throw OlmLimitError.xml }
+                remaining -= 1
+                let tag = try attributes(in: bytes, from: name.upperBound, remaining: &remaining)
                 open.append(Open(name: name, attributes: tag.attributes, contentStart: tag.end))
                 position = tag.end
                 if tag.isEmpty {
@@ -230,11 +240,12 @@ public struct OlmElement: Sendable {
     }
 
     /// The attributes of a start tag, where the tag ends, and whether it's an empty element's.
-    private static func attributes(in bytes: UnsafeRawBufferPointer, from start: Int)
+    private static func attributes(in bytes: UnsafeRawBufferPointer, from start: Int, remaining: inout Int) throws
         -> (attributes: [(name: Range<Int>, value: Range<Int>)], end: Int, isEmpty: Bool) {
         var attributes: [(name: Range<Int>, value: Range<Int>)] = []
         var position = start
         while position < bytes.count {
+            if position & 4095 == 0 { try checkCancellation() }
             let byte = bytes[position]
             if byte == UInt8(ascii: ">") {
                 return (attributes, position + 1, bytes[position - 1] == UInt8(ascii: "/"))
@@ -252,6 +263,8 @@ public struct OlmElement: Sendable {
                 continue
             }
             let end = find(bytes[position], in: bytes, from: position + 1) ?? bytes.count
+            guard remaining > 0 else { throw OlmLimitError.xml }
+            remaining -= 1
             attributes.append((name, position + 1..<end))
             position = min(end + 1, bytes.count)
         }

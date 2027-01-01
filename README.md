@@ -34,7 +34,9 @@ for account in file.accounts {
 }
 ```
 
-Opening an archive reads only its list of files, and the file is mapped into memory, so a large archive opens quickly.
+On Darwin and Linux, opening a file URL retains the directory and an open file descriptor. Entry reads use offsets. Keep access to the URL for as long as you use the archive or its attachments. Supplying limits also refuses final-component symbolic links.
+
+Use `try file.visit(folder, failed: { issue in ... }) { item, id in ... }` for a serial read with explicit diagnostics. Each XML entry is checksum-verified. Both `map` and `visit` return the same IDs. Unique paths keep their path-and-item IDs. For repeated paths both methods read each occurrence and include its directory index in the ID. A missing attachment is reported and its readable item is still delivered. A failed document is reported and skipped. The visit throws on source changes, cancellation, archive budget exhaustion or errors from either closure. Cancellation is cooperative. The portable decoder checks between entries and around each synchronous Inflate call.
 
 ### Large folders
 
@@ -74,6 +76,31 @@ Outlook names a message's file by its place in its folder, so items are matched 
 ### ZIP archives
 
 `ZipArchive` reads any ZIP archive whose files are stored or deflated, including ZIP64 archives. It doesn't read encrypted files.
+
+Names marked as UTF-8 must be valid UTF-8. For unmarked names the reader tries UTF-8 first, then CP437. Local and directory names must match byte for byte.
+
+### Bounded reads
+
+Supply `OlmLimits` to `OlmFile` or `ZipArchive` to verify each entry's CRC-32 and bound directory size, entry count, compressed and decoded bytes, folder depth and count, XML structure and attachments. Choose limits appropriate for your workload. For example, a small preview could use these values.
+
+```swift
+let limits = OlmLimits(maxDirectoryBytes: 16 << 20, maxEntries: 50_000,
+                       maxEntryBytes: 8 << 20, maxTotalBytes: 256 << 20)
+let preview = try OlmFile(contentsOf: url, limits: limits)
+```
+
+The total is shared across copies and includes repeated reads, checksum failures and `check()`. The original initializers retain optional verification and no configurable ceilings. Both modes require a complete directory, exact decoded lengths and a complete DEFLATE stream.
+
+### Optional Apple Compression
+
+The default decoder is Inflate on every platform. To opt into Apple's streaming decoder, build the package with `-Xswiftc -DOLMREADER_USE_APPLE_COMPRESSION`. The flag must apply to the OlmReader target itself. The same setting on Linux keeps the portable implementation. Both implementations check the compressed and decoded lengths and follow the same CRC policy.
+
+On systems with Compression and zlib, the opt-in path uses raw DEFLATE through Compression and the system CRC-32. It checks cancellation between blocks. SwiftPM still resolves Inflate for portable builds and for the existing tests. There are no new package dependencies.
+
+```sh
+swift test
+swift test -Xswiftc -DOLMREADER_USE_APPLE_COMPRESSION
+```
 
 ## Notes on the format
 
